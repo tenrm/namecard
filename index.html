@@ -61,6 +61,10 @@ h2.s{font-size:17px;margin:26px 0 8px}
 .opt input{width:22px;height:22px;margin:2px 0 0;flex:none;accent-color:var(--brand)}
 #toast{position:fixed;left:16px;right:16px;bottom:96px;max-width:560px;margin:auto;background:var(--ink);color:var(--bg);padding:12px 16px;border-radius:10px;z-index:20}
 a{color:var(--brand)}
+#scan{position:fixed;inset:0;z-index:15;background:#000;color:#fff;display:flex;flex-direction:column}
+#scan video{flex:1;min-height:0;width:100%;object-fit:cover}
+#scan p{margin:0;padding:14px 16px;text-align:center}
+#scan .btn{margin:0 16px calc(16px + env(safe-area-inset-bottom));background:#fff;color:#16211f}
 </style>
 </head>
 <body>
@@ -121,6 +125,7 @@ a{color:var(--brand)}
 <input type="file" id="fCam" accept="image/*" capture="environment" hidden>
 <input type="file" id="fPick" accept="image/*" multiple hidden>
 <input type="file" id="fRes" accept=".json,application/json" hidden>
+<div id="scan" hidden><p>เล็งกล้องไปที่ QR code</p><video id="cam" playsinline muted></video><button class="btn" id="bStop">ยกเลิก</button></div>
 <div id="toast" role="status" hidden></div>
 
 <script>
@@ -158,8 +163,8 @@ const b64=b=>new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(r.re
 async function addFiles(files){
   const made=[];
   for(const f of files){
-    try{const img=await shrink(f);
-      const c={id:Date.now().toString(36)+Math.random().toString(36).slice(2,7),created:Date.now(),images:[img],data:blank(),status:'queued',error:'',edited:false,sent:0,resource:''};
+    try{const img=await shrink(f),qr=await qrFrom(f);
+      const c={id:Date.now().toString(36)+Math.random().toString(36).slice(2,7),created:Date.now(),images:[img],qr,data:blank(),status:'queued',error:'',edited:false,sent:0,resource:''};
       await put(c);cards.unshift(c);made.push(c);
     }catch(e){toast('เปิดหรือบันทึกรูปนี้ไม่ได้: '+(f.name||''))}
   }
@@ -167,6 +172,79 @@ async function addFiles(files){
   if(made.length===1)go('edit',made[0]);
   for(const c of made)await read(c);
 }
+
+/* ---------- QR ---------- */
+const JSQR='https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js';let bd;
+async function detector(){
+  if(bd===undefined){bd=null;try{if('BarcodeDetector'in window&&(await BarcodeDetector.getSupportedFormats()).includes('qr_code'))bd=new BarcodeDetector({formats:['qr_code']})}catch(e){}}
+  return bd;
+}
+async function qrOf(src,w,h,sizes){
+  const d=await detector();
+  if(d)try{const a=(await d.detect(src)).map(x=>x.rawValue).filter(Boolean);if(a.length)return a}catch(e){}
+  try{await script(JSQR)}catch(e){return[]}
+  for(const m of sizes){
+    const k=Math.min(1,m/Math.max(w,h)),c=el('canvas',{width:Math.round(w*k),height:Math.round(h*k)}),g=c.getContext('2d',{willReadFrequently:true});
+    g.drawImage(src,0,0,c.width,c.height);const q=jsQR(g.getImageData(0,0,c.width,c.height).data,c.width,c.height);if(q&&q.data)return[q.data];
+  }
+  return[];
+}
+async function qrFrom(blob){try{const b=await createImageBitmap(blob);const a=await qrOf(b,b.width,b.height,[1600,1000,600]);b.close();return a}catch(e){return[]}}
+const addQR=(c,a)=>{c.qr=[...new Set([...(c.qr||[]),...a])]};
+function parseV(t){
+  const d=blank(),un=v=>v.replace(/\\n/gi,'\n').replace(/\\([,;:\\])/g,'$1').trim(),sp=v=>v.split(/(?<!\\);/).map(un);
+  const phone=(n,k)=>{n=un(n).replace(/^tel:/i,'');if(n)d.phones.push({type:/fax/i.test(k)?'fax':/cell|mobile/i.test(k)?'mobile':/work/i.test(k)?'work':'other',number:n})};
+  let fn='';const add=(k,v)=>{
+    const f=k.split(';')[0].replace(/^.*\./,'').toUpperCase();
+    if(/QUOTED-PRINTABLE/i.test(k))try{v=decodeURIComponent(v.replace(/%/g,'%25').replace(/=([0-9A-F]{2})/gi,'%$1'))}catch(e){}
+    if(f==='N'){const a=sp(v);d.lastName=a[0]||'';d.firstName=a[1]||'';d.prefix=a[3]||''}
+    else if(f==='FN')fn=un(v);
+    else if(f==='ORG'){const a=sp(v);d.company=a[0]||'';d.department=a.slice(1).filter(Boolean).join(' ')}
+    else if(f==='TITLE')d.title=un(v);else if(f==='TEL')phone(v,k);
+    else if(f==='EMAIL'){if(un(v))d.emails.push(un(v))}else if(f==='URL')d.website=d.website||un(v);
+    else if(f==='ADR')d.address=d.address||sp(v).filter(Boolean).join(' ');else if(f==='NOTE')d.note=un(v)};
+  if(/^MECARD:/i.test(t)){
+    for(const x of t.slice(7).split(/(?<!\\);/)){const i=x.indexOf(':');if(i<1)continue;const k=x.slice(0,i).toUpperCase(),v=x.slice(i+1);
+      if(k==='N'){const a=v.split(',');if(a.length>1){d.lastName=un(a[0]);d.firstName=un(a[1])}else fn=un(v)}else add(k,v)}
+  }else for(const l of t.replace(/=\r?\n/g,'').replace(/\r?\n[ \t]/g,'').split(/\r?\n/)){const i=l.indexOf(':');if(i>0)add(l.slice(0,i),l.slice(i+1))}
+  if(!d.firstName&&!d.lastName&&fn){const a=fn.split(/\s+/);d.firstName=a.shift();d.lastName=a.join(' ')}
+  return d;
+}
+const digits=n=>n.replace(/\D/g,'').replace(/^66/,'0');
+function mergeQR(d,t){
+  t=t.trim();if(!t)return;
+  const phone=p=>{if(!d.phones.some(q=>digits(q.number)===digits(p.number)))d.phones.push(p)},mail=m=>{if(!d.emails.some(x=>x.toLowerCase()===m.toLowerCase()))d.emails.push(m)};
+  const note=x=>{if(!d.note.includes(x))d.note+=(d.note?'\n':'')+x};
+  if(/^(BEGIN:VCARD|MECARD:)/i.test(t)){const v=parseV(t);
+    if(d.firstName||d.lastName){const q=[v.firstName,v.lastName].filter(Boolean).join(' ');if(q&&!d.otherName&&q!==[d.firstName,d.lastName].filter(Boolean).join(' '))d.otherName=q}
+    else for(const f of['prefix','firstName','lastName'])d[f]=v[f];
+    for(const f of['title','department','company','website','address'])if(!d[f])d[f]=v[f];
+    v.phones.forEach(phone);v.emails.forEach(mail);if(v.note)note(v.note);return}
+  let m;
+  if((m=t.match(/^tel:(.+)/i)))return phone({type:'other',number:m[1]});
+  if((m=t.match(/^mailto:([^?]+)/i)))return mail(m[1]);
+  if((m=t.match(/^(?:https?:\/\/line\.me\/(?:R\/)?ti\/p\/|line:\/\/ti\/p\/)([~@%][^?#]+)/i))&&!d.lineId){let id=m[1];try{id=decodeURIComponent(id)}catch(e){}d.lineId=id.replace(/^~/,'');return}
+  if(/^https?:\/\//i.test(t)){
+    if(/^https?:\/\/(line\.me|lin\.ee|qr\.line\.me)\//i.test(t)&&!d.lineId){d.lineId=t;return}
+    const n=u=>u.toLowerCase().replace(/^https?:\/\/(www\.)?|^www\.|\/$/g,'');
+    if(!d.website)d.website=t;else if(n(d.website)!==n(t))note('QR: '+t);return}
+  note('QR: '+t.slice(0,500));
+}
+let stream=null,scanC=null;
+async function startScan(){
+  scanC=cur;$('#scan').hidden=false;history.pushState({v:'scan'},'');
+  try{const st=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1280}},audio:false});
+    if($('#scan').hidden){st.getTracks().forEach(t=>t.stop());return}
+    stream=st;const v=$('#cam');v.srcObject=st;await v.play();
+    while(stream===st){
+      const a=v.videoWidth?await qrOf(v,v.videoWidth,v.videoHeight,[800]):[];
+      if(stream!==st)return;
+      if(a.length){const c=scanC;addQR(c,a);a.forEach(t=>mergeQR(c.data,t));c.edited=true;put(c).catch(()=>{});if(navigator.vibrate)navigator.vibrate(80);history.back();toast('อ่าน QR แล้ว ตรวจข้อมูลที่เพิ่มด้านล่าง');return}
+      await new Promise(r=>setTimeout(r,150));
+    }
+  }catch(e){if(!$('#scan').hidden){history.back();toast(e.name==='NotAllowedError'?'Chrome ยังไม่ได้รับอนุญาตให้ใช้กล้อง แตะไอคอนซ้ายของที่อยู่เว็บเพื่ออนุญาต':'เปิดกล้องไม่ได้',8000)}}
+}
+function stopScan(){if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;$('#cam').srcObject=null;$('#scan').hidden=true}
 
 /* ---------- reading ---------- */
 const FIELDS=['prefix','firstName','lastName','otherName','title','department','company','website','lineId','address','note'];
@@ -211,12 +289,13 @@ function parseText(text){
   const PRE=/^(ศาสตราจารย์|รองศาสตราจารย์|ผู้ช่วยศาสตราจารย์|(?:ผศ|รศ|ศ|อ|ดร|นพ|พญ)\.|นางสาว|นาย|นาง|น\.ส\.|Assoc\.|Asst\.|Prof\.|Dr\.|Mr\.|Mrs\.|Ms\.)/i;
   for(let ln of text.split(/\n/)){
     ln=ln.replace(/[|_~]+/g,' ').replace(/\s+/g,' ').trim();if(ln.length<2)continue;
+    if(/ผู้เสียภาษี|Tax\s*ID/i.test(ln)){left.push(ln);continue}
     let rest=ln,hit=false;
     for(const m of ln.match(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g)||[]){d.emails.push(m);rest=rest.replace(m,' ');hit=true}
     const li=rest.match(/line(?:\s*id)?\s*[:：]\s*(@?[\w.\-]+)/i);if(li){d.lineId=li[1];rest=rest.replace(li[0],' ');hit=true}
     const w=rest.match(/(?:https?:\/\/|www\.)[^\s,]+/i);if(w){d.website=w[0];rest=rest.replace(w[0],' ');hit=true}
     for(const m of rest.match(/(?:\+66|\(?0)[\d\s().-]{7,15}\d(?:\s*(?:ต่อ|ext\.?|#)\s*\d+)?/gi)||[]){
-      const n=m.replace(/\D/g,'');if(n.length<9)continue;
+      const n=m.replace(/\D/g,'');if(n.length<9||(n.length>12&&!/ต่อ|ext|#/i.test(m)))continue;
       const local=n.replace(/^66\(?0?/,'0');
       d.phones.push({type:/fax|แฟกซ์|โทรสาร/i.test(ln.slice(0,ln.indexOf(m)))?'fax':/^0[689]/.test(local)?'mobile':'work',number:m.trim()});hit=true}
     if(hit)continue;
@@ -229,7 +308,7 @@ function parseText(text){
     if(/ถนน|ถ\.|ต\.|อ\.|จ\.|แขวง|เขต|ตำบล|อำเภอ|จังหวัด|กรุงเทพ|Road|Rd\.|Bangkok|Thailand|\b\d{5}\b/i.test(ln)){d.address+=(d.address?' ':'')+ln;continue}
     left.push(ln);
   }
-  if(!d.firstName&&left.length){const a=left.shift().split(' ');d.firstName=a.shift();d.lastName=a.join(' ')}
+  if(!d.firstName&&left.length&&!/\d/.test(left[0])){const a=left.shift().split(' ');d.firstName=a.shift();d.lastName=a.join(' ')}
   d.note=left.join('\n');return d;
 }
 function clean(r){
@@ -244,8 +323,8 @@ function read(c){
   return chain=chain.then(async()=>{
     if(!cards.includes(c))return;
     c.status='reading';refresh(c);
-    try{const d=clean(await(S.engine==='local'?readLocal:readGemini)(c.images));d.tags=c.data.tags;c.data=d;c.status='ready';c.edited=false}
-    catch(e){c.status='error';c.error=e.message||String(e)}
+    try{const d=clean(await(S.engine==='local'?readLocal:readGemini)(c.images));d.tags=c.data.tags;if(!(c.qr||[]).length)for(const b of c.images)addQR(c,await qrFrom(b));c.qr.forEach(t=>mergeQR(d,t));c.data=d;c.status='ready';c.edited=false}
+    catch(e){c.status='error';c.error=e.message||String(e);if(!c.edited)(c.qr||[]).forEach(t=>mergeQR(c.data,t))}
     if(cards.includes(c)){await put(c).catch(()=>{});refresh(c)}
   });
 }
@@ -277,15 +356,21 @@ function renderEdit(){
   $('#bSend').disabled=$('#bVcf').disabled=busy(c);
   $('#bSend').textContent=c.resource?'ส่งซ้ำเป็นรายชื่อใหม่':'ส่งเข้า Google';
   E.append(el('div',{className:'photos'},...c.images.map((b,i)=>el('img',{src:url(b),alt:i?'ด้านหลัง':'ด้านหน้า'}))));
-  const back=el('input',{type:'file',accept:'image/*',hidden:true,onchange:async()=>{const f=back.files[0];if(!f)return;if(c.edited&&!confirm('เพิ่มด้านหลังแล้วอ่านใหม่ ข้อมูลที่แก้ไว้จะถูกแทนที่ ทำต่อไหม'))return;try{c.images.push(await shrink(f))}catch(e){return toast('เปิดรูปนี้ไม่ได้')}read(c)}});
-  E.append(back,el('div',{className:'acts'},
-    ...(c.images.length<2?[el('button',{className:'btn',textContent:'เพิ่มด้านหลัง',disabled:busy(c),onclick:()=>back.click()})]:[]),
+  const pick=cam=>{const i=el('input',{type:'file',accept:'image/*',hidden:true});if(cam)i.setAttribute('capture','environment');
+    i.onchange=async()=>{const f=i.files[0];if(!f)return;if(c.edited&&!confirm('เพิ่มด้านหลังแล้วอ่านใหม่ ข้อมูลที่แก้ไว้จะถูกแทนที่ ทำต่อไหม'))return;
+      try{const b=await shrink(f);addQR(c,await qrFrom(f));c.images.push(b)}catch(e){return toast('เปิดรูปนี้ไม่ได้')}read(c)};return i};
+  const bCam=pick(true),bGal=pick(false);
+  E.append(bCam,bGal,el('div',{className:'acts'},
+    ...(c.images.length<2?[el('button',{className:'btn',textContent:'ถ่ายด้านหลัง',disabled:busy(c),onclick:()=>bCam.click()}),el('button',{className:'btn',textContent:'เลือกรูปด้านหลัง',disabled:busy(c),onclick:()=>bGal.click()})]
+      :[el('button',{className:'btn danger',textContent:'ลบรูปด้านหลัง',disabled:busy(c),onclick:()=>{if(!confirm('ลบรูปด้านหลังไหม ข้อมูลที่อ่านไว้ยังอยู่'))return;c.images.pop();changed();renderEdit()}})]),
+    el('button',{className:'btn',textContent:'สแกน QR',disabled:busy(c),onclick:startScan}),
     el('button',{className:'btn',textContent:'อ่านใหม่',disabled:busy(c),onclick:()=>{if(!c.edited||confirm('ข้อมูลที่แก้ไว้จะถูกแทนที่ ทำต่อไหม'))read(c)}}),
     el('button',{className:'btn',textContent:'บันทึกรูป',onclick:()=>c.images.forEach((b,i)=>save(b,fname(c)+(i?'-back':'')+'.jpg'))})));
   if(busy(c)){E.append(el('div',{className:'note',textContent:'กำลังอ่านนามบัตร… กลับไปถ่ายใบอื่นต่อได้'}));return}
   if(c.status==='error')E.append(el('div',{className:'note bad'},c.error+' ',el('br'),'หรือพิมพ์ข้อมูลเองด้านล่าง'));
   else if(!c.sent)E.append(el('p',{className:'hint',textContent:'เทียบชื่อ เบอร์ และอีเมลกับรูปก่อนส่ง'}));
   if(c.sent)E.append(el('p',{className:'hint',textContent:(c.resource?'ส่งเข้า Google เมื่อ ':'สร้างไฟล์รายชื่อเมื่อ ')+new Date(c.sent).toLocaleString('th-TH')}));
+  for(const t of c.qr||[])E.append(el('div',{className:'note'},el('b',{textContent:'QR: '}),/^https?:\/\//i.test(t)?el('a',{href:t,target:'_blank',rel:'noopener noreferrer',textContent:t}):/^(BEGIN:VCARD|MECARD:)/i.test(t)?'ข้อมูลรายชื่อ เติมลงในช่องที่ว่างแล้ว':t.slice(0,300)));
   E.append(inp('คำนำหน้า','prefix'),el('div',{className:'two'},inp('ชื่อ','firstName'),inp('นามสกุล','lastName')),inp('ชื่ออีกภาษา','otherName'),inp('ตำแหน่ง','title'),inp('ภาควิชา / ฝ่าย','department'),inp('หน่วยงาน','company'));
   E.append(el('h2',{className:'s',textContent:'โทรศัพท์'}));
   d.phones.forEach((p,i)=>{
@@ -376,7 +461,7 @@ async function restore(f){
   for(const c of j.cards){
     if(!c||typeof c.id!=='string'||have.has(c.id)||!Array.isArray(c.images)||!c.images.length)continue;
     try{const images=c.images.map(s=>new Blob([Uint8Array.from(atob(s),x=>x.charCodeAt(0))],{type:'image/jpeg'}));
-      const o={id:c.id,created:+c.created||Date.now(),images,data:{...clean(c.data),tags:String((c.data&&c.data.tags)||'')},status:c.status==='ready'?'ready':'error',error:'ยังไม่ได้อ่านนามบัตรนี้',edited:!!c.edited,sent:+c.sent||0,resource:String(c.resource||'')};
+      const o={id:c.id,created:+c.created||Date.now(),images,data:{...clean(c.data),tags:String((c.data&&c.data.tags)||'')},status:c.status==='ready'?'ready':'error',error:'ยังไม่ได้อ่านนามบัตรนี้',edited:!!c.edited,qr:(Array.isArray(c.qr)?c.qr:[]).filter(t=>typeof t==='string'),sent:+c.sent||0,resource:String(c.resource||'')};
       await put(o);cards.push(o);n++}catch(e){}
   }
   cards.sort((a,b)=>b.created-a.created);renderList();toast(`กู้คืน ${n} ใบ ข้ามใบที่มีอยู่แล้ว`);
@@ -388,7 +473,9 @@ function go(v,c){
   if(c)cur=c;show(v);if(!history.state||history.state.v!==v)history.pushState({v},'');
   if(v==='edit')renderEdit();if(v==='set')renderSet();
 }
-addEventListener('popstate',()=>{show('list');cur=null;renderList()});
+$('#bStop').onclick=()=>history.back();
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&stream)history.back()});
+addEventListener('popstate',()=>{if(!$('#scan').hidden){stopScan();if(cur)renderEdit();return}show('list');cur=null;renderList()});
 document.querySelectorAll('[data-back]').forEach(b=>b.onclick=()=>history.back());
 async function renderSet(){
   document.querySelectorAll('[name=eng]').forEach(r=>r.checked=r.value===S.engine);
