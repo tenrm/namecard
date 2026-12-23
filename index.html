@@ -172,6 +172,17 @@ async function shrink(file){
   c.getContext('2d').drawImage(b,0,0,c.width,c.height);b.close();
   return new Promise((ok,no)=>c.toBlob(x=>x?ok(x):no(new Error('แปลงรูปไม่ได้')),'image/jpeg',.86));
 }
+async function rotate(blob){
+  const b=await createImageBitmap(blob),c=el('canvas',{width:b.height,height:b.width}),g=c.getContext('2d');
+  g.translate(c.width,0);g.rotate(Math.PI/2);g.drawImage(b,0,0);b.close();
+  return new Promise((ok,no)=>c.toBlob(x=>x?ok(x):no(new Error('หมุนรูปไม่ได้')),'image/jpeg',.93));
+}
+let turning=false;
+async function turn(get,set,done){
+  if(turning)return;turning=true;const old=get();
+  try{set(await rotate(old));await done()}catch(e){set(old);toast('หมุนรูปไม่สำเร็จ รูปเดิมยังอยู่')}
+  turning=false;
+}
 const b64=b=>new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(r.result.split(',')[1]);r.onerror=()=>no(r.error);r.readAsDataURL(b)});
 
 async function addFiles(files){
@@ -205,7 +216,7 @@ function renderPair(){
   groups.forEach((g,i)=>{
     const act=(t,f)=>el('button',{className:'btn',textContent:t,onclick:()=>{f();renderPair()}});
     P.append(el('div',{className:'note'},el('b',{textContent:'ใบที่ '+(i+1)}),
-      el('div',{className:'pics'},...g.map((x,k)=>el('figure',{},el('img',{src:url(x.img),alt:''}),el('figcaption',{textContent:k?'ด้านหลัง':'ด้านหน้า'})))),
+      el('div',{className:'pics'},...g.map((x,k)=>el('figure',{},el('img',{src:url(x.img),alt:''}),el('figcaption',{textContent:k?'ด้านหลัง':'ด้านหน้า'}),el('button',{className:'btn swap',textContent:'หมุนรูป',onclick:()=>turn(()=>x.img,b=>x.img=b,async()=>renderPair())})))),
       el('div',{className:'acts',style:'margin-bottom:0'},
         ...(g.length===2?[act('สลับหน้า-หลัง',()=>g.reverse()),act('แยกเป็น 2 ใบ',()=>groups.splice(i,1,[g[0]],[g[1]]))]
           :groups[i+1]&&groups[i+1].length===1?[act('รวมกับใบถัดไป',()=>groups.splice(i,2,[g[0],groups[i+1][0]]))]:[]),
@@ -435,7 +446,7 @@ function renderEdit(){
   $('#bSend').disabled=$('#bVcf').disabled=busy(c);
   $('#bSend').textContent=c.resource?'ส่งซ้ำเป็นรายชื่อใหม่':'ส่งเข้า Google';
   E.append(el('div',{className:'photos'},...c.images.map((b,i)=>{const side=i?'ด้านหลัง':'ด้านหน้า';
-    return el('div',{},el('img',{src:url(b),alt:side}),el('button',{className:'btn swap',textContent:'เปลี่ยนรูป'+side,disabled:busy(c),onclick:()=>{swapI=swapI===i?null:i;renderEdit()}}))})));
+    return el('div',{},el('img',{src:url(b),alt:side}),el('button',{className:'btn swap',textContent:'หมุนรูป'+side,disabled:busy(c),onclick:()=>turn(()=>c.images[i],b=>c.images[i]=b,async()=>{await put(c);const x=$('.photos').scrollLeft;refresh(c);if(cur===c)$('.photos').scrollLeft=x})}),el('button',{className:'btn swap',textContent:'เปลี่ยนรูป'+side,disabled:busy(c),onclick:()=>{swapI=swapI===i?null:i;renderEdit()}}))})));
   if(swapI!==null&&c.images[swapI]&&!busy(c)){
     const n=swapI,file=cam=>{const f=el('input',{type:'file',accept:'image/*',hidden:true});if(cam)f.setAttribute('capture','environment');f.onchange=()=>f.files[0]&&swapImg(c,n,f.files[0]);return f},a=file(true),g=file(false);
     E.append(a,g,el('div',{className:'note'},'รูปใหม่จะแทนรูป'+(n?'ด้านหลัง':'ด้านหน้า')+'เดิม ถ้าอยากเก็บรูปเดิม ให้กด “บันทึกรูป” ก่อน',
