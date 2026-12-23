@@ -48,6 +48,10 @@ main.wrap{padding-top:8px;padding-bottom:130px}
 .photos>div{flex:none}
 .photos img{display:block}
 .swap{width:100%;margin-top:8px}
+.pics{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:8px}
+.pics figure{margin:0}
+.pics img{display:block;width:100%;height:130px;object-fit:contain;background:var(--line);border-radius:8px}
+.pics figcaption{text-align:center;font-size:14px;color:var(--soft);margin-top:4px}
 .row{display:flex;gap:8px;margin-bottom:8px}
 .row>*{min-width:0}
 .row select{flex:0 0 104px;padding:8px}
@@ -99,6 +103,12 @@ a{color:var(--brand)}
     <button class="btn" id="bVcf">ไฟล์รายชื่อ</button>
     <button class="btn main" id="bSend">ส่งเข้า Google</button>
   </div></div>
+</section>
+
+<section id="vPair" hidden>
+  <header><div class="wrap bar"><button class="btn" data-back>ยกเลิก</button><h1>จัดรูปนามบัตร</h1></div></header>
+  <main class="wrap" id="pair"></main>
+  <div class="dock"><div class="wrap"><button class="btn main" id="bMake"></button></div></div>
 </section>
 
 <section id="vSet" hidden>
@@ -165,16 +175,43 @@ async function shrink(file){
 const b64=b=>new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(r.result.split(',')[1]);r.onerror=()=>no(r.error);r.readAsDataURL(b)});
 
 async function addFiles(files){
+  if(!files.length)return;
+  if(files.length>1)toast('กำลังเตรียมรูป…',60000);
+  const ph=[];
+  for(const f of files)try{ph.push({img:await shrink(f),qr:await qrFrom(f)})}catch(e){toast('เปิดรูปนี้ไม่ได้: '+(f.name||''))}
+  if(files.length>1&&ph.length===files.length)$('#toast').hidden=true;
+  if(!ph.length)return;
+  if(ph.length===1)return make([ph]);
+  groups=ph.length===2?[ph]:ph.map(x=>[x]);go('pair');renderPair();
+}
+async function make(gs){
   const made=[];
-  for(const f of files){
-    try{const img=await shrink(f),qr=await qrFrom(f);
-      const c={id:Date.now().toString(36)+Math.random().toString(36).slice(2,7),created:Date.now(),images:[img],qr,data:blank(),status:'queued',error:'',edited:false,sent:0,resource:''};
-      await put(c);cards.unshift(c);made.push(c);
-    }catch(e){toast('เปิดหรือบันทึกรูปนี้ไม่ได้: '+(f.name||''))}
+  for(const g of gs){
+    const c={id:Date.now().toString(36)+Math.random().toString(36).slice(2,7),created:Date.now(),images:g.map(x=>x.img),qr:[...new Set(g.flatMap(x=>x.qr))],data:blank(),status:'queued',error:'',edited:false,sent:0,resource:''};
+    try{await put(c)}catch(e){continue}
+    cards.unshift(c);made.push(c);
   }
-  renderList();
-  if(made.length===1)go('edit',made[0]);
+  groups=[];renderList();
+  const pair=history.state&&history.state.v==='pair';
+  if(made.length===1){if(pair)history.replaceState({v:'edit'},'');go('edit',made[0])}else if(pair)history.back();
   for(const c of made)await read(c);
+}
+let groups=[];
+function renderPair(){
+  const P=$('#pair'),all=groups.flat();P.replaceChildren();
+  const mode=(t,f)=>el('button',{className:'btn',textContent:t,onclick:()=>{groups=f();renderPair()}});
+  P.append(el('p',{className:'hint',textContent:`เลือกมา ${all.length} รูป จัดด้านหน้าและด้านหลังให้ถูกก่อนเพิ่ม`}),
+    el('div',{className:'acts'},mode('จับคู่หน้า-หลังตามลำดับ',()=>{const g=[];for(let i=0;i<all.length;i+=2)g.push(all.slice(i,i+2));return g}),mode('แยกรูปละใบ',()=>all.map(x=>[x]))));
+  groups.forEach((g,i)=>{
+    const act=(t,f)=>el('button',{className:'btn',textContent:t,onclick:()=>{f();renderPair()}});
+    P.append(el('div',{className:'note'},el('b',{textContent:'ใบที่ '+(i+1)}),
+      el('div',{className:'pics'},...g.map((x,k)=>el('figure',{},el('img',{src:url(x.img),alt:''}),el('figcaption',{textContent:k?'ด้านหลัง':'ด้านหน้า'})))),
+      el('div',{className:'acts',style:'margin-bottom:0'},
+        ...(g.length===2?[act('สลับหน้า-หลัง',()=>g.reverse()),act('แยกเป็น 2 ใบ',()=>groups.splice(i,1,[g[0]],[g[1]]))]
+          :groups[i+1]&&groups[i+1].length===1?[act('รวมกับใบถัดไป',()=>groups.splice(i,2,[g[0],groups[i+1][0]]))]:[]),
+        act('ไม่เอารูปนี้'+(g.length===2?'ทั้งคู่':''),()=>groups.splice(i,1)))));
+  });
+  $('#bMake').textContent=`เพิ่ม ${groups.length} ใบ`;$('#bMake').disabled=!groups.length;
 }
 
 /* ---------- QR ---------- */
@@ -369,7 +406,7 @@ function shown(){
 }
 function renderList(){
   const L=$('#list'),a=shown();L.replaceChildren();
-  if(!a.length)L.append(el('div',{className:'empty'},el('h2',{textContent:cards.length?'ไม่พบนามบัตร':'ยังไม่มีนามบัตร'}),cards.length?'ลองเปลี่ยนคำค้นหรือตัวกรอง':'กดถ่ายนามบัตร หรือเลือกรูปที่มีอยู่ เลือกได้หลายใบ โดยหนึ่งรูปเท่ากับหนึ่งใบ'));
+  if(!a.length)L.append(el('div',{className:'empty'},el('h2',{textContent:cards.length?'ไม่พบนามบัตร':'ยังไม่มีนามบัตร'}),cards.length?'ลองเปลี่ยนคำค้นหรือตัวกรอง':'กดถ่ายนามบัตร หรือเลือกรูปที่มีอยู่ เลือกหลายรูปพร้อมกันแล้วจับคู่ด้านหน้า-ด้านหลังได้'));
   for(const c of a){
     const st=busy(c)?['wait','กำลังอ่าน…']:c.status==='error'?['bad','อ่านไม่สำเร็จ']:c.resource?['ok','ส่งเข้า Google แล้ว']:c.sent?['ok','สร้างไฟล์รายชื่อแล้ว']:['wait','ยังไม่ส่ง'];
     L.append(el('button',{className:'item',onclick:()=>go('edit',c)},el('img',{src:url(c.images[0]),alt:''}),
@@ -519,14 +556,14 @@ async function restore(f){
 }
 
 /* ---------- navigation ---------- */
-function show(v){for(const x of['List','Edit','Set'])$('#v'+x).hidden=x.toLowerCase()!==v;scrollTo(0,0)}
+function show(v){for(const x of['List','Edit','Pair','Set'])$('#v'+x).hidden=x.toLowerCase()!==v;scrollTo(0,0)}
 function go(v,c){
   if(c)cur=c;swapI=null;show(v);if(!history.state||history.state.v!==v)history.pushState({v},'');
   if(v==='edit')renderEdit();if(v==='set')renderSet();
 }
 $('#bStop').onclick=()=>history.back();
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&stream)history.back()});
-addEventListener('popstate',()=>{if(!$('#scan').hidden){stopScan();if(cur)renderEdit();return}show('list');cur=null;renderList()});
+addEventListener('popstate',()=>{if(!$('#scan').hidden){stopScan();if(cur)renderEdit();return}show('list');cur=null;groups=[];renderList()});
 document.querySelectorAll('[data-back]').forEach(b=>b.onclick=()=>history.back());
 async function renderSet(){
   document.querySelectorAll('[name=eng]').forEach(r=>r.checked=r.value===S.engine);
@@ -545,6 +582,7 @@ $('#bTest').onclick=async()=>{
     toast(m.includes(S.model)?'key ใช้ได้ และมีรุ่น '+S.model:'key ใช้ได้ แต่ไม่มีรุ่น '+S.model+' ลบชื่อเดิมแล้วแตะช่องเพื่อเลือกรุ่นใหม่',8000)
   }catch(e){toast(e.message,8000)}
 };
+$('#bMake').onclick=()=>{$('#bMake').disabled=true;make(groups)};
 $('#bSet').onclick=()=>go('set');
 $('#bCam').onclick=()=>$('#fCam').click();$('#bPick').onclick=()=>$('#fPick').click();$('#bRes').onclick=()=>$('#fRes').click();$('#bBak').onclick=backup;
 for(const i of['#fCam','#fPick'])$(i).onchange=e=>{const f=[...e.target.files];e.target.value='';if(navigator.storage&&navigator.storage.persist)navigator.storage.persist().catch(()=>{});addFiles(f)};
