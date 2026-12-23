@@ -45,6 +45,9 @@ main.wrap{padding-top:8px;padding-bottom:130px}
 .dock .btn{flex:1}.dock .main{flex:1.6}
 .photos{display:flex;gap:10px;overflow-x:auto;padding-bottom:4px}
 .photos img{height:190px;max-width:86vw;object-fit:contain;border-radius:10px;background:var(--line)}
+.photos>div{flex:none}
+.photos img{display:block}
+.swap{width:100%;margin-top:8px}
 .row{display:flex;gap:8px;margin-bottom:8px}
 .row>*{min-width:0}
 .row select{flex:0 0 104px;padding:8px}
@@ -379,11 +382,28 @@ const unsent=()=>shown().filter(c=>!c.sent&&!busy(c)&&nameOf(c.data));
 /* ---------- editor ---------- */
 let svT;function changed(){const c=cur;c.edited=true;clearTimeout(svT);svT=setTimeout(()=>put(c).catch(()=>{}),300)}
 function inp(label,key,o={}){const i=el(o.area?'textarea':'input',{className:'field',value:cur.data[key]||''});if(o.type)i.type=o.type;const d=cur.data;const ai=(d.tr||[]).includes(key)?el('b',{textContent:' · AI แปล ตรวจตัวสะกด',style:'color:var(--accent)'}):'';i.oninput=()=>{d[key]=i.value;if(ai){d.tr=d.tr.filter(k=>k!==key);ai.remove()}changed()};return el('label',{className:'l'},label,ai,i)}
+let swapI=null;
+async function swapImg(c,i,f){
+  let b,q;try{b=await shrink(f);q=await qrFrom(f)}catch(e){return toast('เปิดรูปนี้ไม่ได้ รูปเดิมยังอยู่')}
+  const old=c.images[i];c.images[i]=b;
+  try{await put(c)}catch(e){c.images[i]=old;return}
+  swapI=null;refresh(c);await new Promise(r=>setTimeout(r,60));
+  if(confirm('เปลี่ยนรูปแล้ว อ่านข้อมูลจากรูปใหม่ด้วยไหม\n\nตกลง = อ่านใหม่และแทนที่ข้อมูลเดิม (แท็กยังอยู่)\nยกเลิก = เปลี่ยนแค่รูป ข้อมูลคงเดิม')){
+    const all=[...q];for(let k=0;k<c.images.length;k++)if(k!==i)all.push(...await qrFrom(c.images[k]));
+    c.qr=[...new Set(all)];read(c);
+  }else toast('เปลี่ยนรูปแล้ว ข้อมูลคงเดิม');
+}
 function renderEdit(){
   const c=cur,d=c.data,E=$('#edit');E.replaceChildren();
   $('#bSend').disabled=$('#bVcf').disabled=busy(c);
   $('#bSend').textContent=c.resource?'ส่งซ้ำเป็นรายชื่อใหม่':'ส่งเข้า Google';
-  E.append(el('div',{className:'photos'},...c.images.map((b,i)=>el('img',{src:url(b),alt:i?'ด้านหลัง':'ด้านหน้า'}))));
+  E.append(el('div',{className:'photos'},...c.images.map((b,i)=>{const side=i?'ด้านหลัง':'ด้านหน้า';
+    return el('div',{},el('img',{src:url(b),alt:side}),el('button',{className:'btn swap',textContent:'เปลี่ยนรูป'+side,disabled:busy(c),onclick:()=>{swapI=swapI===i?null:i;renderEdit()}}))})));
+  if(swapI!==null&&c.images[swapI]&&!busy(c)){
+    const n=swapI,file=cam=>{const f=el('input',{type:'file',accept:'image/*',hidden:true});if(cam)f.setAttribute('capture','environment');f.onchange=()=>f.files[0]&&swapImg(c,n,f.files[0]);return f},a=file(true),g=file(false);
+    E.append(a,g,el('div',{className:'note'},'รูปใหม่จะแทนรูป'+(n?'ด้านหลัง':'ด้านหน้า')+'เดิม ถ้าอยากเก็บรูปเดิม ให้กด “บันทึกรูป” ก่อน',
+      el('div',{className:'acts',style:'margin-bottom:0'},el('button',{className:'btn main',textContent:'ถ่ายใหม่',onclick:()=>a.click()}),el('button',{className:'btn',textContent:'เลือกรูป',onclick:()=>g.click()}),el('button',{className:'btn',textContent:'ยกเลิก',onclick:()=>{swapI=null;renderEdit()}}))));
+  }
   const pick=cam=>{const i=el('input',{type:'file',accept:'image/*',hidden:true});if(cam)i.setAttribute('capture','environment');
     i.onchange=async()=>{const f=i.files[0];if(!f)return;if(c.edited&&!confirm('เพิ่มด้านหลังแล้วอ่านใหม่ ข้อมูลที่แก้ไว้จะถูกแทนที่ ทำต่อไหม'))return;
       try{const b=await shrink(f);addQR(c,await qrFrom(f));c.images.push(b)}catch(e){return toast('เปิดรูปนี้ไม่ได้')}read(c)};return i};
@@ -501,7 +521,7 @@ async function restore(f){
 /* ---------- navigation ---------- */
 function show(v){for(const x of['List','Edit','Set'])$('#v'+x).hidden=x.toLowerCase()!==v;scrollTo(0,0)}
 function go(v,c){
-  if(c)cur=c;show(v);if(!history.state||history.state.v!==v)history.pushState({v},'');
+  if(c)cur=c;swapI=null;show(v);if(!history.state||history.state.v!==v)history.pushState({v},'');
   if(v==='edit')renderEdit();if(v==='set')renderSet();
 }
 $('#bStop').onclick=()=>history.back();
